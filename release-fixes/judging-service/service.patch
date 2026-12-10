@@ -1,0 +1,482 @@
+diff --git a/service/src/chain.mjs b/service/src/chain.mjs
+index 979a93e..3bd3fe2 100644
+--- a/service/src/chain.mjs
++++ b/service/src/chain.mjs
+@@ -92,7 +92,7 @@ export function createChain(config, rpc) {
+ 
+   /** The adjacent finalized headers either side of the cutoff. */
+   async function cutoffHeaders() {
+-    const { block: top, header: at } = await finality();
++    const { block: top, header: at, quorum } = await finality();
+     if (top.timestamp < CUTOFF) fail('cutoff_not_finalized', 'The cutoff is not in a finalized block yet', 409, { finalized: top });
+     let lo = config.deployBlock, hi = top.number; // ts(lo) < CUTOFF <= ts(hi)
+     ensure((await at(lo)).timestamp < CUTOFF, 'deploy_after_cutoff', 'The deployment block is after the cutoff', 500);
+@@ -102,23 +102,70 @@ export function createChain(config, rpc) {
+     }
+     const [lastBefore, firstAtOrAfter] = [await at(lo), hi === top.number ? top : await at(hi)];
+     ensure(firstAtOrAfter.parentHash === lastBefore.hash, 'reorg', 'Cutoff headers are not adjacent', 503);
+-    return { lastBefore, firstAtOrAfter, finalized: top };
++    await ancestry(top, firstAtOrAfter, at);
++    return { lastBefore, firstAtOrAfter, finalized: top, quorum, at };
++  }
++
++  /**
++   * Proves `pin` is an ancestor of the finalized anchor `top` by following parent hashes down from `top`, every
++   * header read from the one finality quorum. The walk is bounded; past the bound ancestry is unverified and the
++   * caller gets "unavailable", never a guess.
++   */
++  async function ancestry(top, pin, at) {
++    const limit = config.maxAncestryBlocks ?? 256;
++    if (top.number - pin.number > limit) fail('ancestry_unavailable', `The finalized tip is ${top.number - pin.number} blocks past the cutoff; at most ${limit} are walked`, 503);
++    let child = top;
++    while (child.number > pin.number) {
++      const parent = await at(child.number - 1);
++      ensure(parent.number === child.number - 1 && parent.hash === child.parentHash, 'reorg', `Block ${parent.number} is not the parent of finalized block ${child.number}`, 503);
++      child = parent;
++    }
++    ensure(child.hash === pin.hash, 'reorg', `Cutoff block ${pin.number} is not on the finalized branch`, 503);
+   }
+ 
+   /** Every purchase up to `to`, paired log by log. A short or reordered answer cannot match the commitment. */
+-  async function purchases(to) {
++  async function purchases(to, source = rpc, at = header) {
+     const logs = [];
+-    let from = config.deployBlock, span = 5000;
++    let from = config.deployBlock, span = 5000, calls = 0;
++    const budget = config.maxLogRequests ?? 2000;
+     while (from <= to) {
+       const end = Math.min(to, from + span - 1);
++      // Bounded fallback: a provider that keeps refusing cannot keep the service splitting ranges forever.
++      if (++calls > budget) fail('rpc_unavailable', `Log reads exceeded ${budget} requests`, 503);
+       try {
+-        logs.push(...await rpc.request('eth_getLogs', [{ address: contract, topics: [[BOUGHT, WISHED]], fromBlock: qty(from), toBlock: qty(end) }], Array.isArray));
++        const got = await source.request('eth_getLogs', [{ address: contract, topics: [[BOUGHT, WISHED]], fromBlock: qty(from), toBlock: qty(end) }], Array.isArray);
++        for (const l of got) {
++          const n = Number(l?.blockNumber);
++          ensure(Number.isSafeInteger(n) && n >= from && n <= end, 'logs_out_of_range', `A log for block ${l?.blockNumber} came back for range ${from}-${end}`, 503);
++        }
++        logs.push(...got);
+         from = end + 1; span = Math.min(5000, span * 2);
+       } catch (error) {
+-        if (span === 1) throw error;
++        if (error.code === 'logs_out_of_range' || span === 1) throw error;
+         span = Math.max(1, Math.floor(span / 4));
+       }
+     }
++    // Canonical block and transaction inclusion for every log, from the same quorum, before anything is returned.
++    const blocks = new Map();
++    for (const l of logs) {
++      const n = Number(l.blockNumber);
++      if (!blocks.has(n)) blocks.set(n, (await at(n)).hash);
++      ensure(lower(l.blockHash ?? '') === blocks.get(n), 'log_not_canonical', `A log names block ${n} off the finalized chain`, 503);
++    }
++    const receipts = new Map();
++    for (const l of logs) {
++      if (!receipts.has(l.transactionHash)) {
++        const r = await source.agree('eth_getTransactionReceipt', [l.transactionHash], r => r && { blockHash: lower(r.blockHash ?? ''), blockNumber: Number(r.blockNumber),
++          status: r.status, logs: (r.logs ?? []).map(x => ({ i: Number(x.logIndex), a: lower(x.address ?? ''), t: x.topics, d: x.data })) });
++        ensure(r && r.status === '0x1', 'tx_not_included', `Transaction ${l.transactionHash} has no successful receipt`, 503);
++        receipts.set(l.transactionHash, r);
++      }
++      const r = receipts.get(l.transactionHash);
++      ensure(r.blockHash === lower(l.blockHash) && r.blockNumber === Number(l.blockNumber), 'tx_not_included', `Transaction ${l.transactionHash} was included in another block`, 503);
++      const mine = r.logs.find(x => x.i === Number(l.logIndex));
++      ensure(mine && mine.a === lower(l.address) && JSON.stringify(mine.t) === JSON.stringify(l.topics) && mine.d === l.data,
++        'tx_not_included', `Log ${l.logIndex} is not in transaction ${l.transactionHash}`, 503);
++    }
+     ensure(logs.length % 2 === 0, 'logs_incomplete', 'Purchase and wish logs do not pair up', 503);
+     const paid = [];
+     for (let i = 0; i < logs.length; i += 2) {
+@@ -129,8 +176,9 @@ export function createChain(config, rpc) {
+       const wishBytes = dynamicBytes(w.data, 0);
+       ensure(topicAddress(b.topics[2]) === topicAddress(w.topics[2]) && dynamicBytes(b.data, 2).equals(wishBytes),
+         'logs_incomplete', 'A purchase and its wish disagree', 503);
++      // One raw-byte commitment per paid wish, over the exact log bytes (never re-encoded text).
+       paid.push({ id: Number(BigInt(w.topics[1])), buyer: lower(topicAddress(w.topics[2])), slot: Number(BigInt(b.topics[1])), wishBytes,
+-        transactionHash: b.transactionHash, blockNumber: Number(b.blockNumber) });
++        wishCommitment: keccak256(wishBytes), transactionHash: b.transactionHash, blockNumber: Number(b.blockNumber), blockHash: lower(b.blockHash) });
+     }
+     return paid;
+   }
+@@ -158,12 +206,19 @@ export function createChain(config, rpc) {
+     await verifyDeployment();
+     const cut = await cutoffHeaders();
+     const [before, now] = [await stateAt(cut.lastBefore.hash), await stateAt(cut.finalized.hash)];
+-    if (before.wishCount === 0n) fail('no_entries', 'No paid wishes exist, so there is nothing to judge or settle');
++    // Both pins must agree before anything is classified, zero included: a lagging or lying read is not "no entries".
+     for (const key of ['wishCount', 'wishesHash', 'snapshotHash', 'totalGiftContributed', 'rulesHash', 'oracleSigner']) {
+       ensure(before[key] === now[key], 'state_changed', `${key} changed after the cutoff`, 503);
+     }
++    const paid = await purchases(cut.lastBefore.number, cut.quorum, cut.at);
++    if (before.wishCount === 0n) {
++      ensure(/^0x0{64}$/.test(lower(before.wishesHash)) && paid.length === 0, 'snapshot_mismatch',
++        'The contract reports zero wishes but its commitment or the purchase logs say otherwise', 503);
++      await assertCanonical({ evidence: { ...cut, state: { wishCount: 0, wishesHash: before.wishesHash } }, finalized: cut.finalized });
++      fail('no_entries', 'No paid wishes exist, so there is nothing to judge or settle');
++    }
++    ensure(paid.length === Number(before.wishCount), 'snapshot_mismatch', `Rebuilt ${paid.length} purchases for ${before.wishCount} pinned wishes`, 503);
+     const attempt = now.activeAttempt > 0n ? await attemptAt(now.activeAttempt, cut.finalized.hash) : null;
+-    const paid = await purchases(cut.lastBefore.number);
+     const bound = attempt && !/^0x0+$/.test(attempt.goalId);
+     const fields = {
+       chain: String(config.chainId), contract, round: String(config.round), attempt: String(attempt?.id ?? Number(now.attemptCount) + 1),
+@@ -179,18 +234,30 @@ export function createChain(config, rpc) {
+     let projection;
+     try { projection = verifySnapshot(fields, evidence); }
+     catch (error) { fail('snapshot_mismatch', `Rebuilt purchases do not match the contract: ${error.message}`, 503); }
++    // Rebuilding took time: both pins, the anchor and the pinned commitment are checked again before anything is shown.
++    await assertCanonical({ evidence, finalized: cut.finalized });
+     return { fields, evidence, projection, document: projectionDocument(projection), projectionHash: projectionHash(projection),
+       winners: winnerCount(fields.wishes), started: !!attempt, bound: !!bound, attempt, finalized: cut.finalized, settled: now.settled };
+   }
+ 
+-  /** Re-reads both cutoff headers. A finalized reorg or a lying provider stops everything that follows. */
++  /**
++   * Re-reads both cutoff headers and the finalized anchor from a fresh finality quorum, and the pinned count and
++   * commitment at the last block before the cutoff. A finalized reorg or a lying provider stops everything that follows.
++   */
+   async function assertCanonical(snap) {
+     const { header: at } = await finality();
+-    for (const h of [snap.evidence.lastBefore, snap.evidence.firstAtOrAfter]) {
++    const pins = [snap.evidence.lastBefore, snap.evidence.firstAtOrAfter, ...(snap.finalized ? [snap.finalized] : [])];
++    for (const h of pins) {
+       let now;
+       try { now = await at(h.number); } catch (error) { if (error.code === 'cutoff_not_finalized') fail('reorg', `Block ${h.number} is no longer finalized`, 503); throw error; }
+       ensure(now.hash === h.hash, 'reorg', `Block ${h.number} is no longer canonical`, 503);
+     }
++    ensure(snap.evidence.firstAtOrAfter.parentHash === snap.evidence.lastBefore.hash, 'reorg', 'Cutoff headers are not adjacent', 503);
++    const pinned = snap.evidence.state;
++    if (pinned) {
++      const [count, hash] = [await read('wishCount', [], snap.evidence.lastBefore.hash), await read('wishesHash', [], snap.evidence.lastBefore.hash)];
++      ensure(BigInt(count) === BigInt(pinned.wishCount) && lower(hash) === lower(pinned.wishesHash), 'state_changed', 'The pinned count or commitment changed on re-read', 503);
++    }
+   }
+   return { verifyDeployment, cutoffHeaders, purchases, status, snapshot, assertCanonical, read, header, finalized, attemptAt, rpc };
+ }
+diff --git a/service/src/evidence.mjs b/service/src/evidence.mjs
+index 7e3073f..fad3fa6 100644
+--- a/service/src/evidence.mjs
++++ b/service/src/evidence.mjs
+@@ -2,7 +2,8 @@
+ // normalised evidence the aggregator checks. Anything missing or contradictory throws; nothing is filled in.
+ import { aggregateFromService } from '../../judging/aggregate/index.mjs';
+ import { goalHexToUuid, TASK_KEYS } from '../../judging/protocol/index.mjs';
+-import { ensure } from './util.mjs';
++import { uuidWord } from './attestation.mjs';
++import { ensure, lower } from './util.mjs';
+ 
+ const same = (a, b) => a && b && String(a.tokenId) === String(b.tokenId) && String(a.agentId) === String(b.agentId);
+ 
+@@ -51,19 +52,50 @@ export function adapter({ imd, snapshot, admission, seen = [] }) {
+ 
+ /**
+  * The panel that verified must not contain a judge. IMD offers no way to ask for that, so it is checked afterwards
+- * from the public member list, and an overlapping or incomplete panel is refused.
++ * from the public request record. The record must be the authenticated request and panel job the signature names;
++ * its roster must have exactly the signed number of assigned seats; the seats that actually took part must cover
++ * the signed quorum and agreement (a documented quorum may finish before every seat answers); and every seat must
++ * name its historical agent. Anything that cannot be proved returns "pending"; any shared seat or agent refuses.
+  */
+-export async function checkSeparation({ imd, goalJobId, oracleRequestId, panelSize }) {
+-  const [{ submissions }, { id, members }] = [await imd.submissions(goalJobId), await imd.oracle(oracleRequestId)];
+-  const judges = new Set(submissions.filter(s => s.accepted === true).map(s => String(s.seat?.tokenId)));
+-  const panel = new Set((members ?? []).map(m => String(m.tokenId)));
+-  ensure(id === oracleRequestId && members?.length === panelSize && panel.size === panelSize && !panel.has('undefined') && !judges.has('undefined'),
+-    'panel_unverified', 'The public panel list is incomplete, so the panel cannot be shown to be separate from the judges', 409);
+-  const both = [...panel].filter(t => judges.has(t));
+-  ensure(!both.length, 'panel_overlap', `${both.length} judge seats also sat on the verification panel. Nothing is proposed.`, 409);
+-  return { judges: judges.size, panel: panel.size, shared: 0 };
++export async function checkSeparation({ imd, goalJobId, request, message }) {
++  const pending = (code, missing) => ({ status: 'pending', code, missing });
++  const signed = { panelSize: Number(message?.panelSize), quorum: Number(message?.quorum), agreed: Number(message?.agreed) };
++  ensure(request?.requestId && request?.jobId && lower(message?.requestId) === uuidWord(request.requestId) && lower(message?.panelJobId) === uuidWord(request.jobId),
++    'attestation_request', 'The signed totals belong to another oracle request or panel job', 409);
++  ensure(Object.values(signed).every(n => Number.isSafeInteger(n) && n > 0) && signed.quorum <= signed.agreed && signed.agreed <= signed.panelSize,
++    'attestation_panel', 'The signed panel totals are inconsistent', 409);
++  const [record, oracle] = [await imd.submissions(goalJobId), await imd.oracle(request.requestId)];
++  ensure(oracle?.id === request.requestId && (oracle.jobId === undefined || oracle.jobId === request.jobId), 'attestation_request', 'The public record is for another oracle request or panel job', 409);
++  if (oracle.status !== 'attested') return pending('panel_not_final', `The oracle request is ${oracle.status}, not attested`);
++
++  const accepted = (record?.submissions ?? []).filter(s => s.accepted === true);
++  const judges = { seats: new Set(accepted.map(s => idOf(s.seat?.tokenId))), agents: new Set(accepted.map(s => idOf(s.seat?.agentId))) };
++  if (accepted.length !== 50 || judges.seats.size !== 50 || judges.agents.size !== 50 || judges.seats.has(null) || judges.agents.has(null)) {
++    return pending('judges_unverified', 'The 50 judges and their historical agents could not be listed in full');
++  }
++  const members = Array.isArray(oracle.members) ? oracle.members : [];
++  const assigned = members.map(m => idOf(m?.tokenId));
++  if (members.length !== signed.panelSize || assigned.includes(null) || new Set(assigned).size !== assigned.length) {
++    return pending('panel_roster_incomplete', `The public roster lists ${members.length} distinct seats; ${signed.panelSize} were signed`);
++  }
++  const agents = members.map(m => idOf(m?.agentId));
++  if (agents.includes(null)) return pending('panel_identity_pending', 'Some panel seats do not name their historical agent');
++  // Overlap is checked over every assigned seat, not only those that answered: a judge must not be on the panel at all.
++  const sharedSeats = assigned.filter(t => judges.seats.has(t)), sharedAgents = [...new Set(agents)].filter(a => judges.agents.has(a));
++  ensure(!sharedSeats.length && !sharedAgents.length, 'panel_overlap',
++    `${sharedSeats.length} judge seats and ${sharedAgents.length} judge agents are on the verification panel. Nothing is proposed.`, 409);
++  const participants = members.filter(m => m.ok === true);
++  const participantAgents = new Set(participants.map(m => idOf(m.agentId)));
++  if (participantAgents.size !== participants.length) return pending('panel_identity_pending', 'Two participating seats name the same agent');
++  if (participants.length < signed.quorum || participants.length < signed.agreed) {
++    return pending('panel_participation_unproven', `${participants.length} seats took part; the signature claims quorum ${signed.quorum} and ${signed.agreed} agreeing`);
++  }
++  return { status: 'verified', judges: 50, assigned: assigned.length, participants: participants.length, quorum: signed.quorum, agreed: signed.agreed,
++    earlyQuorum: participants.length < assigned.length, sharedSeats: 0, sharedAgents: 0 };
+ }
+ 
++const idOf = v => (v === undefined || v === null || String(v) === '' ? null : String(v));
++
+ const ENDED = ['completed', 'blocked', 'failed', 'cancelled'];
+ 
+ /**
+diff --git a/service/src/judging.mjs b/service/src/judging.mjs
+index a485e11..3f5d728 100644
+--- a/service/src/judging.mjs
++++ b/service/src/judging.mjs
+@@ -59,6 +59,8 @@ export function createJudging({ config, chain, imd, store, provenance = NO_PROVE
+   async function request() {
+     const snap = await chain.snapshot();
+     ensure(!snap.settled, 'already_settled', 'This round is settled');
++    // Even the unsigned owner-start proposal is shown only for a snapshot whose pins and anchor are still canonical.
++    if (!snap.started) await chain.assertCanonical(snap);
+     if (!snap.started) return { status: 'awaiting_owner_start', wishes: snap.fields.wishes, ownerTransaction: startProposal(config) };
+     if (!snap.bound) {
+       ensure(config.publicOrigin, 'projection_host_missing', 'No public HTTPS host is configured for the projection, so judges could not read it', 503);
+@@ -244,9 +246,11 @@ export function createJudging({ config, chain, imd, store, provenance = NO_PROVE
+     });
+     const checked = await verifyAttestation(raw, { snapshot: snap, window: oracle.window, request: { requestId: oracle.oracleRequestId, jobId: oracle.jobId },
+       expected: found.result?.answer ?? null, now: now() });
+-    const separation = await checkSeparation({ imd, goalJobId: goalHexToUuid(snap.fields.goal), oracleRequestId: oracle.oracleRequestId, panelSize: checked.message.panelSize });
++    const separation = await checkSeparation({ imd, goalJobId: goalHexToUuid(snap.fields.goal), request: { requestId: oracle.oracleRequestId, jobId: oracle.jobId }, message: checked.message });
++    // Unproven completeness, agreement or identity leaves the result pending: no settlement is simulated or shown.
++    if (separation.status !== 'verified') return { status: 'pending', outcome: checked.outcome, separation, transaction: null };
+     await chain.assertCanonical(snap);
+-    return { outcome: checked.outcome, separation, winners: found.result?.winners ?? [], packageSha256: found.packageSha256 ?? null,
++    return { status: 'verified', outcome: checked.outcome, separation, winners: found.result?.winners ?? [], packageSha256: found.packageSha256 ?? null,
+       transaction: await simulateSettlement(chain, config, checked.message, raw.signature) };
+   }
+ 
+diff --git a/service/test/evidence-checks.test.mjs b/service/test/evidence-checks.test.mjs
+new file mode 100644
+index 0000000..61571c8
+--- /dev/null
++++ b/service/test/evidence-checks.test.mjs
+@@ -0,0 +1,206 @@
++// Regression tests for the evidence-check correction: finalized-branch ancestry of the cutoff pair, pinned counts and
++// commitments before "zero", log range / canonical block / transaction inclusion, the post-rebuild recheck, the gated
++// owner-start proposal, and oracle panel roster / participation / separation. Disposable fixtures only.
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionResult, keccak256 } from 'viem';
++import { fixture } from '../../judging/aggregate/fixture.mjs';
++import { CUTOFF } from '../../judging/protocol/index.mjs';
++import { uuidWord } from '../src/attestation.mjs';
++import { ABI, createChain } from '../src/chain.mjs';
++import { checkSeparation } from '../src/evidence.mjs';
++import { createJudging } from '../src/judging.mjs';
++import { createRpc } from '../src/rpc.mjs';
++import { loadConfig } from '../src/util.mjs';
++
++const code = expected => error => { assert.equal(error.code, expected, error.message); return true; };
++const CODE = '0x60006000';
++const OWNER = '0x' + '77'.repeat(20);
++const ZERO = '0x' + '00'.repeat(32);
++
++function event(name, values) {
++  const item = ABI.find(x => x.type === 'event' && x.name === name);
++  const indexed = Object.fromEntries(item.inputs.filter(i => i.indexed).map(i => [i.name, values[i.name]]));
++  const rest = item.inputs.filter(i => !i.indexed);
++  return { topics: encodeEventTopics({ abi: [item], eventName: name, args: indexed }), data: encodeAbiParameters(rest, rest.map(i => values[i.name])) };
++}
++const filler = type => (type === 'string' ? '' : type === 'address' ? '0x' + '00'.repeat(20) : type === 'bool' ? false : type.startsWith('bytes') ? ZERO : 0n);
++
++/**
++ * A chain of headers around the cutoff (block 104 is the first at or after it), served by several providers that
++ * all follow `world`. Every knob is mutable so a test can tamper with one thing.
++ */
++function chainWorld({ wishes = 3, fin = 110 } = {}) {
++  const f = fixture(Math.max(wishes, 1));
++  const ts = n => CUTOFF + (n - 104) * 12;
++  const w = { fin, branchFrom: Infinity, parentBreak: null, calls: { logs: 0 }, logHook: null, logsFail: false, receiptTamper: null, logTamper: null };
++  const hash = n => '0x' + (n >= w.branchFrom ? 'bb' : 'aa').repeat(28) + n.toString(16).padStart(8, '0');
++  const block = n => ({ number: '0x' + n.toString(16), timestamp: '0x' + ts(n).toString(16), hash: hash(n), parentHash: n === w.parentBreak ? '0x' + 'ee'.repeat(32) : hash(n - 1) });
++  const contract = f.fields.contract.toLowerCase();
++  const paid = wishes ? f.snapshot.paidWishes : [];
++  // Each purchase in its own transaction in block 101 + i (all before the cutoff).
++  const logs = paid.flatMap((p, i) => {
++    const bytes = Buffer.from(p.wishBytesHex, 'hex').toString('utf8'), tx = '0x' + (i + 1).toString(16).padStart(64, '0'), n = 101 + (i % 3);
++    const bought = event('OrnamentBought', Object.fromEntries(ABI.find(x => x.name === 'OrnamentBought').inputs.map(inp =>
++      [inp.name, inp.name === 'slot' ? p.slot : inp.name === 'buyer' ? p.buyer : inp.type === 'string' ? bytes : filler(inp.type)])));
++    const wished = event('WishSubmitted', { wishId: BigInt(p.id), author: p.buyer, wish: bytes, text: bytes });
++    const base = { address: contract, transactionHash: tx, blockNumber: '0x' + n.toString(16), removed: false };
++    return [{ ...base, ...bought, logIndex: '0x0' }, { ...base, ...wished, logIndex: '0x1' }];
++  });
++  const st = f.snapshot.state;
++  w.state = { wishCount: BigInt(wishes), wishesHash: wishes ? st.wishesHash : ZERO, snapshotHash: wishes ? st.snapshotHash : ZERO, totalGiftContributed: BigInt(st.totalGiftContributed),
++    rulesHash: f.fields.rules, oracleSigner: st.signer, giftPool: 0n, settled: false, attemptCount: 0n, activeAttempt: 0n, owner: OWNER };
++  w.after = {}; // overrides for reads at blocks other than the last before the cutoff
++  w.reads = 0;
++  const call = (data, at) => {
++    const { functionName } = decodeFunctionData({ abi: ABI, data });
++    const s = at === hash(103) ? w.state : { ...w.state, ...w.after };
++    w.reads++;
++    return encodeFunctionResult({ abi: ABI, functionName, result: s[functionName] });
++  };
++  const fetch = async (url, init) => {
++    const { method, params } = JSON.parse(init.body);
++    const ok = result => new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result }));
++    if (method === 'eth_getBlockByNumber') return ok(params[0] === 'finalized' ? block(w.fin) : Number(params[0]) > w.fin + 5 ? null : block(Number(params[0])));
++    if (method === 'eth_getCode') return ok(CODE);
++    if (method === 'eth_chainId') return ok('0x' + BigInt(f.fields.chain).toString(16));
++    if (method === 'eth_call') return ok(call(params[0].data, params[1].blockHash));
++    if (method === 'eth_getLogs') {
++      w.calls.logs++; w.logHook?.();
++      if (w.logsFail) return new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, error: { code: -32005, message: 'range too large' } }));
++      const [from, to] = [Number(params[0].fromBlock), Number(params[0].toBlock)];
++      const out = logs.filter(l => Number(l.blockNumber) >= from && Number(l.blockNumber) <= to).map(l => ({ ...l, blockHash: hash(Number(l.blockNumber)) }));
++      return ok(w.logTamper ? w.logTamper(out, from, to) : out);
++    }
++    if (method === 'eth_getTransactionReceipt') {
++      const mine = logs.filter(l => l.transactionHash === params[0]).map(l => ({ ...l, blockHash: hash(Number(l.blockNumber)) }));
++      const r = { status: '0x1', blockHash: mine[0].blockHash, blockNumber: mine[0].blockNumber, logs: mine };
++      return ok(w.receiptTamper ? w.receiptTamper(r) : r);
++    }
++    return ok(null);
++  };
++  const config = { deployBlock: 100, contract, chainId: Number(f.fields.chain), round: Number(f.fields.round), owner: OWNER, runtimeCodeHash: keccak256(CODE) };
++  w.make = (extra = {}) => createChain({ ...config, ...extra }, createRpc(['http://a/', 'http://b/', 'http://c/'], { agreement: 2, fetch }));
++  w.hash = hash; w.paid = paid;
++  return w;
++}
++
++test('Cutoff pair is proven on the finalized branch when the tip is several blocks ahead; ancestry is bounded', async () => {
++  const w = chainWorld({ fin: 112 });
++  const got = await w.make().cutoffHeaders();
++  assert.equal(got.lastBefore.number, 103); assert.equal(got.firstAtOrAfter.number, 104); assert.equal(got.finalized.number, 112);
++  // A broken parent link between the anchor and the pair: the pair cannot be shown to be on the finalized branch.
++  w.parentBreak = 108;
++  await assert.rejects(w.make().cutoffHeaders(), code('reorg'));
++  w.parentBreak = null;
++  // Too far ahead to walk within the bound: unavailable, never a guess.
++  await assert.rejects(w.make({ maxAncestryBlocks: 4 }).cutoffHeaders(), code('ancestry_unavailable'));
++});
++
++test('Consistent snapshot: counts and commitments agree, one raw-byte commitment per paid wish', async () => {
++  const w = chainWorld({ wishes: 3 });
++  const snap = await w.make().snapshot();
++  assert.equal(snap.fields.wishes, 3);
++  assert.equal(snap.evidence.paidWishes.length, 3);
++  for (const [i, p] of snap.evidence.paidWishes.entries()) {
++    assert.equal(p.wishCommitment, keccak256(p.wishBytes)); assert.equal(p.wishBytes.toString('hex'), w.paid[i].wishBytesHex);
++    assert.equal(p.blockHash, w.hash(p.blockNumber));
++  }
++});
++
++test('Contradictory snapshots are not classified, and genuine zero is', async () => {
++  // Count differs between the two pins.
++  const a = chainWorld({ wishes: 3 }); a.after = { wishCount: 4n };
++  await assert.rejects(a.make().snapshot(), code('state_changed'));
++  // Zero count but a non-zero commitment.
++  const b = chainWorld({ wishes: 0 }); b.state.wishesHash = '0x' + '01'.repeat(32);
++  await assert.rejects(b.make().snapshot(), code('snapshot_mismatch'));
++  // Zero count, zero commitment, but purchase logs exist.
++  const c = chainWorld({ wishes: 3 }); c.state = { ...c.state, wishCount: 0n, wishesHash: ZERO };
++  await assert.rejects(c.make().snapshot(), code('snapshot_mismatch'));
++  // Zero at one pin, non-zero at the other.
++  const d = chainWorld({ wishes: 0 }); d.after = { wishCount: 1n };
++  await assert.rejects(d.make().snapshot(), code('state_changed'));
++  // Genuine zero: both pins zero, zero commitment, no logs, pins still canonical.
++  const z = chainWorld({ wishes: 0 });
++  await assert.rejects(z.make().snapshot(), code('no_entries'));
++});
++
++test('Logs: range, canonical block and transaction inclusion are verified; fallback is bounded', async () => {
++  const run = async (tamper, expected) => { const w = chainWorld({ wishes: 3 }); tamper(w); await assert.rejects(w.make().snapshot(), code(expected)); };
++  await run(w => { w.logTamper = (out, from, to) => out.map(l => ({ ...l, blockNumber: '0x' + (to + 1).toString(16) })); }, 'logs_out_of_range');
++  await run(w => { w.logTamper = out => out.map(l => ({ ...l, blockHash: '0x' + 'cd'.repeat(32) })); }, 'log_not_canonical');
++  await run(w => { w.receiptTamper = r => ({ ...r, blockHash: '0x' + 'cd'.repeat(32) }); }, 'tx_not_included');
++  await run(w => { w.receiptTamper = r => ({ ...r, status: '0x0' }); }, 'tx_not_included');
++  await run(w => { w.receiptTamper = r => ({ ...r, logs: r.logs.slice(1) }); }, 'tx_not_included');
++  const w = chainWorld({ wishes: 3 }); w.logsFail = true;
++  await assert.rejects(w.make({ maxLogRequests: 5 }).snapshot(), code('rpc_unavailable'));
++  assert.ok(w.calls.logs <= 5 * 3, `bounded: ${w.calls.logs} log requests`);
++});
++
++test('Both pins and the anchor are rechecked after rebuilding', async () => {
++  // A finalized reorg of the pair lands while the logs are being read.
++  const w = chainWorld({ wishes: 3 });
++  w.logHook = () => { w.branchFrom = 104; };
++  await assert.rejects(w.make().snapshot(), code('reorg'));
++  // The pinned commitment changes on re-read.
++  const v = chainWorld({ wishes: 3 });
++  v.logHook = () => { v.state = { ...v.state, wishesHash: '0x' + '02'.repeat(32) }; };
++  await assert.rejects(v.make().snapshot(), e => ['state_changed', 'snapshot_mismatch'].includes(e.code));
++});
++
++test('The owner-start proposal is not exposed unless the snapshot is still canonical', async () => {
++  const snap = { fields: { wishes: 3 }, started: false, settled: false };
++  let canonical = false;
++  const chain = { snapshot: async () => snap, assertCanonical: async () => { if (!canonical) throw Object.assign(new Error('reorg'), { code: 'reorg' }); } };
++  const judging = createJudging({ config: loadConfig({}), chain, imd: {}, store: {} });
++  await assert.rejects(judging.request(), code('reorg'));
++  canonical = true;
++  assert.equal((await judging.request()).status, 'awaiting_owner_start');
++});
++
++// ---- oracle panel ----
++const REQ = { requestId: '11111111-2222-4333-8444-555555555555', jobId: '66666666-7777-4888-9999-aaaaaaaaaaaa' };
++const judges = Array.from({ length: 50 }, (_, n) => ({ accepted: true, seat: { tokenId: String(9000 + n), agentId: String(990000 + n) } }));
++const roster = (size, { ok = size, from = 5000 } = {}) => Array.from({ length: size }, (_, n) => ({ tokenId: String(from + n), agentId: String(700000 + n), ok: n < ok }));
++const message = (o = {}) => ({ requestId: uuidWord(REQ.requestId), panelJobId: uuidWord(REQ.jobId), panelSize: 75, quorum: 50, agreed: 61, ...o });
++const imdWith = (members, extra = {}) => ({
++  submissions: async () => ({ submissions: judges }),
++  oracle: async id => ({ id, jobId: REQ.jobId, status: 'attested', members, ...extra }),
++});
++const sep = (members, o = {}, extra) => checkSeparation({ imd: imdWith(members, extra), goalJobId: 'goal', request: REQ, message: message(o) });
++
++test('Panel: full participation and an early documented quorum with sufficient evidence verify', async () => {
++  const full = await sep(roster(75));
++  assert.equal(full.status, 'verified'); assert.equal(full.participants, 75); assert.equal(full.earlyQuorum, false);
++  const early = await sep(roster(75, { ok: 55 }), { agreed: 52 });
++  assert.equal(early.status, 'verified'); assert.equal(early.assigned, 75); assert.equal(early.participants, 55); assert.equal(early.earlyQuorum, true);
++});
++
++test('Panel: missing roster, missing identity, thin participation or an unfinished request stay pending', async () => {
++  assert.equal((await sep([])).code, 'panel_roster_incomplete');
++  assert.equal((await sep(roster(74))).code, 'panel_roster_incomplete');
++  assert.equal((await sep([...roster(74), { tokenId: '5000', agentId: 'x', ok: true }])).code, 'panel_roster_incomplete');
++  const anonymous = roster(75); delete anonymous[3].agentId;
++  assert.equal((await sep(anonymous)).code, 'panel_identity_pending');
++  assert.equal((await sep(roster(75, { ok: 49 }))).code, 'panel_participation_unproven');
++  assert.equal((await sep(roster(75, { ok: 55 }), { agreed: 61 })).code, 'panel_participation_unproven');
++  const twin = roster(75); twin[1].agentId = twin[0].agentId;
++  assert.equal((await sep(twin)).code, 'panel_identity_pending');
++  assert.equal((await sep(roster(75), {}, { status: 'assessing' })).code, 'panel_not_final');
++  const r = await checkSeparation({ imd: { ...imdWith(roster(75)), submissions: async () => ({ submissions: judges.slice(1) }) }, goalJobId: 'g', request: REQ, message: message() });
++  assert.equal(r.code, 'judges_unverified');
++});
++
++test('Panel: overlap by seat or by historical agent refuses; a mismatched request or job never verifies', async () => {
++  const seat = roster(75); seat[10].tokenId = '9007';
++  await assert.rejects(sep(seat), code('panel_overlap'));
++  const agent = roster(75); agent[20].agentId = '990013';
++  await assert.rejects(sep(agent), code('panel_overlap'));
++  // Even a non-participating assigned seat held by a judge is an overlap.
++  const idle = roster(75, { ok: 60 }); idle[70].tokenId = '9001';
++  await assert.rejects(sep(idle), code('panel_overlap'));
++  await assert.rejects(sep(roster(75), {}, { jobId: '00000000-0000-4000-8000-000000000000' }), code('attestation_request'));
++  await assert.rejects(sep(roster(75), { panelJobId: uuidWord('00000000-0000-4000-8000-000000000000') }), code('attestation_request'));
++  await assert.rejects(sep(roster(75), { agreed: 80 }), code('attestation_panel'));
++});
+diff --git a/service/test/fake-imd.mjs b/service/test/fake-imd.mjs
+index 7d5b7aa..5cbf163 100644
+--- a/service/test/fake-imd.mjs
++++ b/service/test/fake-imd.mjs
+@@ -157,7 +157,7 @@ export function fakeImd({ config, clock = () => Math.floor(Date.now() / 1000), f
+     const domain = { name: 'IdentityMD Oracle', version: '2', chainId: 1, verifyingContract: contract };
+     const signature = await key.signTypedData({ domain, types: TYPES, primaryType: 'OracleAttestation', message: { ...message, answerType: 5 } });
+     o.status = 'attested';
+-    o.members = Array.from({ length: message.panelSize }, (_, n) => ({ ok: true, tokenId: String(5000 + n), wallet: '0x' + String(n).padStart(40, '0') }));
++    o.members = Array.from({ length: message.panelSize }, (_, n) => ({ ok: true, tokenId: String(5000 + n), agentId: String(700000 + n), wallet: '0x' + String(n).padStart(40, '0') }));
+     o.attestation = { requestId, domain, types: TYPES, primaryType: 'OracleAttestation', message, signature, signer: key.address.toLowerCase(), attestedAt: 'TEST' };
+     return o.attestation;
+   };
