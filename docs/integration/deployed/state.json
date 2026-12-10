@@ -1,0 +1,175 @@
+{
+  "schema": "imd.deployed-contract-verification.v1",
+  "contract": {
+    "name": "ImdChristmasTreeV3",
+    "chainId": 1,
+    "address": "0xfe324945bf6dd21f293cfadeabf2515a76874055",
+    "requestedOwner": "0x48E4E74fE1d0c14404cEB57B9fec5b21329C6ec9",
+    "source": {
+      "repository": "https://github.com/identity-md-launches/launch-3716-release-imdchristmastreev3-merged-trunk",
+      "commit": "8a39779ce18a3862887d89a0f3f86149a35702ae",
+      "contractFile": "src/ImdChristmasTreeV3.sol",
+      "abiFile": "docs/abi/ImdChristmasTreeV3.json",
+      "foundryConfig": {
+        "file": "foundry.toml",
+        "solc": "0.8.30",
+        "optimizer": true,
+        "optimizerRuns": 200,
+        "evmVersion": "cancun",
+        "bytecodeHash": "none",
+        "cborMetadata": false
+      }
+    }
+  },
+  "snapshot": {
+    "tag": "finalized",
+    "blockNumber": 26599561,
+    "blockHash": "0xdd313a8740b06270cf9ff8f381efc0ce083672ad7f9fc272786b7bcd0248d477",
+    "blockTimestamp": "2026-12-10T11:41:11Z",
+    "blockTimestampUnix": 1796902871,
+    "endpoints": [
+      {
+        "url": "https://ethereum-rpc.publicnode.com",
+        "chainId": 1,
+        "finalizedBlockNumber": 26599561,
+        "finalizedBlockHash": "0xdd313a8740b06270cf9ff8f381efc0ce083672ad7f9fc272786b7bcd0248d477",
+        "getterReads": "eth_call at the pinned block"
+      },
+      {
+        "url": "https://rpc.flashbots.net",
+        "chainId": 1,
+        "finalizedBlockNumber": 26599561,
+        "finalizedBlockHash": "0xdd313a8740b06270cf9ff8f381efc0ce083672ad7f9fc272786b7bcd0248d477",
+        "getterReads": "eth_call returned HTTP 403; cross-check via eth_getStorageAt, eth_getCode, eth_getBalance, and eth_getLogs"
+      }
+    ],
+    "agreement": {
+      "finalizedNumberAndHash": true,
+      "runtimeCodeByteForByte": true,
+      "ethBalance": true,
+      "relevantStorageSlots": true,
+      "eventQueryResults": true
+    }
+  },
+  "state": {
+    "owner": {
+      "value": "0x48e4e74fe1d0c14404ceb57b9fec5b21329c6ec9",
+      "requestedOwnerMatches": true,
+      "evidence": "PublicNode eth_call owner(); this value also appears in every owner immutable word of the byte-identical code from both RPC endpoints"
+    },
+    "feeBeneficiary": {
+      "value": "0x48e4e74fe1d0c14404ceb57b9fec5b21329c6ec9",
+      "evidence": "PublicNode eth_call feeBeneficiary(); this value also appears in every feeBeneficiary immutable word of the byte-identical code from both RPC endpoints"
+    },
+    "salesOpened": {
+      "value": false,
+      "evidence": "PublicNode eth_call salesOpened(); packed storage slot 0 agrees as zero at both endpoints"
+    },
+    "salesOpen": {
+      "value": false,
+      "evidence": "PublicNode eth_call salesOpen() at the pinned block"
+    },
+    "oracleSigner": {
+      "value": "0x0000000000000000000000000000000000000000",
+      "evidence": "PublicNode eth_call oracleSigner(); packed storage slot 0 agrees as zero at both endpoints"
+    },
+    "rulesHash": {
+      "value": "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "evidence": "PublicNode eth_call rulesHash(); storage slot 1 agrees as zero at both endpoints"
+    },
+    "deadline": {
+      "value": 1798761600,
+      "utc": "2027-01-01T00:00:00Z",
+      "evidence": "PublicNode eth_call deadline(); S16 contract source declares public constant deadline = 1798761600"
+    },
+    "wishCount": {
+      "value": 0,
+      "evidence": "PublicNode eth_call wishCount(); dynamic-array length storage slot 11 agrees as zero at both endpoints"
+    },
+    "ornamentCount": {
+      "value": 0,
+      "evidence": "PublicNode eth_call ornamentCount(); sold-slot array length storage slot 10 agrees as zero at both endpoints"
+    },
+    "giftPool": {
+      "valueWei": "0",
+      "evidence": "PublicNode eth_call giftPool(); storage slot 4 agrees as zero at both endpoints"
+    },
+    "totalClaimable": {
+      "valueWei": "0",
+      "evidence": "PublicNode eth_call totalClaimable(); storage slot 6 agrees as zero at both endpoints"
+    },
+    "attemptCount": {
+      "value": 0,
+      "evidence": "PublicNode eth_call attemptCount(); storage slot 13 agrees as zero at both endpoints"
+    },
+    "panelMinimums": {
+      "minPanelSize": 0,
+      "minQuorum": 0,
+      "minAgreed": 0,
+      "evidence": "PublicNode eth_call for all three getters; all are packed in storage slot 0, which agrees as zero at both endpoints"
+    },
+    "contractBalance": {
+      "valueWei": "0",
+      "valueEther": "0",
+      "evidence": "eth_getBalance at the pinned block on both RPC endpoints"
+    },
+    "ownerEqualsRequestedOwner": true,
+    "salesClosed": true,
+    "hasEth": false,
+    "hasEntry": false
+  },
+  "logs": {
+    "fromBlockInclusive": 26599026,
+    "toBlockInclusive": 26599561,
+    "OrnamentBought": {
+      "topic0": "0x9c0ed359659dac26abcbf7b6cf9fc92e9d38f7e66c84faabeb9c5b7a653665e5",
+      "count": 0,
+      "bothEndpointsAgree": true
+    },
+    "WishSubmitted": {
+      "topic0": "0x45021b3cf6b8356aa1eebb985c08c18af8deb697d546f8e492655d7f84a1e4eb",
+      "count": 0,
+      "bothEndpointsAgree": true
+    },
+    "method": "eth_getLogs with contract address, topic0, and inclusive from/to blocks"
+  },
+  "codeComparison": {
+    "deployedRuntimeBytes": 19486,
+    "deployedRuntimeSha256": "2412d2ac31791549264e060fffd7353fb574f70297ed66a8f893fd2b8a05732f",
+    "deployedRuntimeKeccak256": "0xca2246b2ae1aadab03e2e90a4011d54cafa0d1c41648cfe2bf8a42cbfdd2b6f5",
+    "compilerRuntimeTemplateSha256": "417990411442438122aa3f4dc3adb47168260d8a4b8da1530e59c86dd1a1e812",
+    "compilerRuntimeTemplateKeccak256": "0xfa23fd52ae712a1a86a87188a9245b7051cd97575174f6982fcb9c892ab35c15",
+    "comparison": "identical after substitution at only the seven compiler immutable references; all other bytes match",
+    "immutableReferenceIdsFromCompilerAst": {
+      "1877": "owner",
+      "1879": "feeBeneficiary"
+    },
+    "maskedWords": [
+      {"immutable": "owner", "offsetBytes": 1802, "lengthBytes": 32, "onChainWord": "0x00000000000000000000000048e4e74fe1d0c14404ceb57b9fec5b21329c6ec9"},
+      {"immutable": "owner", "offsetBytes": 4510, "lengthBytes": 32, "onChainWord": "0x00000000000000000000000048e4e74fe1d0c14404ceb57b9fec5b21329c6ec9"},
+      {"immutable": "owner", "offsetBytes": 6493, "lengthBytes": 32, "onChainWord": "0x00000000000000000000000048e4e74fe1d0c14404ceb57b9fec5b21329c6ec9"},
+      {"immutable": "owner", "offsetBytes": 6644, "lengthBytes": 32, "onChainWord": "0x00000000000000000000000048e4e74fe1d0c14404ceb57b9fec5b21329c6ec9"},
+      {"immutable": "owner", "offsetBytes": 11171, "lengthBytes": 32, "onChainWord": "0x00000000000000000000000048e4e74fe1d0c14404ceb57b9fec5b21329c6ec9"},
+      {"immutable": "feeBeneficiary", "offsetBytes": 1469, "lengthBytes": 32, "onChainWord": "0x00000000000000000000000048e4e74fe1d0c14404ceb57b9fec5b21329c6ec9"},
+      {"immutable": "feeBeneficiary", "offsetBytes": 3015, "lengthBytes": 32, "onChainWord": "0x00000000000000000000000048e4e74fe1d0c14404ceb57b9fec5b21329c6ec9"}
+    ]
+  },
+  "abiComparison": {
+    "compilerEntryCount": 82,
+    "documentedEntryCount": 82,
+    "sameEntriesIgnoringOrder": true,
+    "orderDifference": true,
+    "documentedAbiFileSha256": "ef66d345a236ec4b5d086e54db069ea302fb78c6175bb7bad98f63cae1a8aacc",
+    "canonicalEntrySet": "sort ABI entries by their canonical JSON representation; sort object keys; UTF-8 JSON with no insignificant whitespace",
+    "canonicalEntrySetSha256": "ec2a68c1cef91a5f66ad38ba0e3e34abaf82d5b2fff99182b355ee24389f9abc",
+    "canonicalEntrySetKeccak256": "0xd5994e9084a90126dc5b3fb44282d2da46957776c6ca331a1296b15a28daf7d1"
+  },
+  "commands": [
+    "git clone and checkout S16 at 8a39779ce18a3862887d89a0f3f86149a35702ae",
+    "npm install --prefix test/scratch/solc --no-save --no-package-lock solc@0.8.30",
+    "Compile every S16 src/**/*.sol using solc standard JSON: optimizer enabled/runs 200, Cancun, metadata bytecodeHash none and appendCBOR false; output ABI, deployed bytecode, immutable references, storage layout, and AST",
+    "Query eth_chainId and eth_getBlockByNumber(finalized) on both RPC endpoints; pin all subsequent reads to block 26599561",
+    "Query PublicNode eth_call for owner, feeBeneficiary, salesOpened, salesOpen, oracleSigner, rulesHash, deadline, wishCount, ornamentCount, giftPool, totalClaimable, attemptCount, minPanelSize, minQuorum, and minAgreed",
+    "Query both endpoints for eth_getCode, eth_getBalance, eth_getStorageAt slots 0, 1, 4, 6, 10, 11, 13, and eth_getLogs for both event topics from block 26599026 through 26599561"
+  ]
+}

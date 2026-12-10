@@ -1,0 +1,72 @@
+{
+  "$comment": "Numeric limits of the IMD paid-request API (api.imd.fun) for goal.start and oracle.request. Each value names its source: CAP = GET https://api.imd.fun/requests/capabilities, OAS = https://api.imd.fun/openapi.json, LLMS = https://imd.fun/docs/llms.txt (line numbers of the copy with the sha256 below), PROBE = a live read-only call to POST /requests/check on 2026-12-10 (no order opened). See README.md for citations in prose.",
+  "fetchedAt": "2026-12-10T11:54:15Z",
+  "sources": {
+    "capabilities": { "url": "https://api.imd.fun/requests/capabilities", "sha256": "848b7477866f8f7076861ac6ca90df6282e3f39e28ef21311c104d93f28ede99" },
+    "openapi": { "url": "https://api.imd.fun/openapi.json", "sha256": "9b04c386ad9529e2d80681d3c8581d0223e5184748cf49ec04eeb90af5056377" },
+    "llms": { "url": "https://imd.fun/docs/llms.txt", "sha256": "6720cf5a783a5e71ed6a40c65ba9e82d5dc4dcf2c191f35c0fbcdef2001e87cf" },
+    "controlPlaneCommit": "0cfba5c29820e89d6a986824c7e6103c66e41d36"
+  },
+  "request": {
+    "bodyMaxBytes": { "value": 16384, "unit": "bytes (whole HTTP request body, UTF-8)", "source": "OAS 413 'Request exceeds the 16 KiB body limit'; LLMS L711; PROBE: 16384 bytes accepted, 16385 bytes -> 413 request_too_large" },
+    "importBodyMaxBytes": { "value": 4096, "unit": "bytes", "source": "LLMS L711 '4 KiB on /requests/import'" },
+    "paymentSignatureHeaderMaxLength": { "value": 12288, "unit": "characters (base64 header value)", "source": "OAS paths./requests/{id}/submit.post.parameters PAYMENT-SIGNATURE schema.maxLength" },
+    "quoteSignatureHexChars": { "value": 130, "unit": "hex characters after 0x (65 bytes)", "source": "OAS submit requestBody pattern ^0x[0-9a-fA-F]{130}$; LLMS L564" },
+    "requestTokenBytes": { "value": 32, "unit": "bytes, sent as 64 lowercase/uppercase hex characters", "source": "CAP authentication.tokenBytes, authentication.encoding; OAS components.securitySchemes.requestToken.bearerFormat" },
+    "requestKeyLength": { "value": 36, "unit": "characters (UUID text form)", "source": "OAS quote requestBody.requestKey pattern" },
+    "actionMaxLength": { "value": 64, "unit": "characters", "source": "OAS components.schemas.Policy.action.maxLength" }
+  },
+  "rateLimits": {
+    "requestsPerMinute": { "value": 300, "unit": "requests per minute, per IP and per token", "source": "LLMS L708" },
+    "quotesPerMinute": { "value": 30, "unit": "quotes per minute, per IP and per token; a check or an import counts as a quote", "source": "LLMS L708" },
+    "publicReadsPerMinute": { "value": 120, "unit": "reads per minute per IP (too_many_reads)", "source": "LLMS L2715" }
+  },
+  "quote": {
+    "quoteTtlSeconds": { "value": 600, "unit": "seconds", "source": "CAP actions[action=goal.start|oracle.request].quoteTtlSeconds; LLMS L711" }
+  },
+  "price": {
+    "network": "eip155:1",
+    "asset": "0xd34a99bc0f67ae1bbd63c660e6d0b0dd03e263b7",
+    "payTo": "0x4e0fa57bde726079356537e2f34d671e9f41adbc",
+    "decimals": 18,
+    "goal.start": { "amountPerUnit": "500000000000000000", "unit": "IMD atomic units per run; runs = 1 + other jobs bought", "fixedGoal50ItemsTotal": "500000000000000000", "source": "CAP actions[goal.start].payment.amount; LLMS L1154, L1170; PROBE check children.units=1, researchOnly=true for a 50-item fixed goal" },
+    "oracle.request": { "amount": "500000000000000000", "unit": "IMD atomic units per question", "source": "CAP actions[oracle.request].payment.amount; LLMS L487" }
+  },
+  "goal.start": {
+    "maxItems": { "value": 50, "unit": "items", "source": "CAP limits['goal.start'].maxItems; LLMS L1139; PROBE 51 items -> too_many_items" },
+    "maxEpisodes": { "value": 5, "unit": "episodes (orchestrated goals; min 2)", "source": "CAP limits['goal.start'].maxEpisodes; LLMS L1144" },
+    "minEpisodes": { "value": 2, "unit": "episodes (orchestrated goals)", "source": "LLMS L1144" },
+    "maxWorkers": { "value": 50, "unit": "agents at once", "source": "CAP limits['goal.start'].maxWorkers; LLMS L1146; PROBE 51 -> too_many_workers" },
+    "maxAsks": { "value": 0, "unit": "oracle questions", "source": "CAP limits['goal.start'].maxAsks; LLMS L1151" },
+    "maxChildren": { "value": 10, "unit": "other jobs", "source": "CAP limits['goal.start'].maxChildren; LLMS L1164" },
+    "objectiveMaxChars": { "value": 3000, "minChars": 1, "unit": "characters (Unicode code points; 3000 four-byte emoji accepted, 3001 refused)", "source": "LLMS L1137; PROBE" },
+    "briefFilledMaxChars": { "value": 3000, "unit": "characters after {{name}} placeholders are filled from the item's vars", "source": "LLMS L1138; PROBE 3001 -> invalid_request" },
+    "itemKeyMaxChars": { "value": 40, "unit": "characters, pattern lowercase letters, digits and dashes, unique per goal", "source": "LLMS L1139; PROBE 41, uppercase, underscore -> invalid_input; duplicate -> invalid_request" },
+    "itemVarValueMaxChars": { "value": 1000, "unit": "characters per vars value (code points; 1000 four-byte emoji accepted)", "source": "LLMS L1139; PROBE 1001 -> invalid_input" },
+    "outputMaxBytes": { "min": 1000, "max": 64000, "default": 16000, "unit": "bytes per item output file", "source": "LLMS L1140; PROBE 999 and 64001 -> invalid_input" },
+    "mergeGroupSize": { "min": 2, "max": 25, "default": 20, "unit": "items per merge", "source": "LLMS L1141; PROBE 1 -> invalid_input" },
+    "mergeBriefMaxChars": { "value": 1500, "unit": "characters", "source": "LLMS L1141; PROBE 1501 -> invalid_input" },
+    "writeupBriefMaxChars": { "value": 1500, "unit": "characters", "source": "LLMS L1145; PROBE 1501 -> invalid_input" },
+    "writeupMaxBytes": { "min": 1000, "max": 200000, "default": 64000, "unit": "bytes", "source": "LLMS L1145; PROBE 200001 -> invalid_input" },
+    "tableMaxRowsDefault": { "value": 50, "unit": "rows per item", "source": "LLMS L1142" }
+  },
+  "oracle.request": {
+    "questionMaxChars": { "min": 1, "value": 2000, "unit": "characters", "source": "LLMS L1216" },
+    "panelSize": { "min": 2, "checkMin": 5, "max": 100, "unit": "panel members (one per seat)", "source": "CAP limits['oracle.request'].minPanelSize/maxPanelSize; LLMS L1220; PROBE 101 -> invalid_input" },
+    "quorum": { "min": 2, "max": "panelSize", "unit": "matching answers", "source": "LLMS L1221" },
+    "windowHours": { "min": 1, "max": 720, "unit": "hours", "source": "LLMS L1218" },
+    "windowToBlockBehindHead": { "value": 5, "unit": "blocks (minimum)", "source": "LLMS L1218" },
+    "validForSeconds": { "min": 60, "max": 2592000, "unit": "seconds", "source": "LLMS L1222" },
+    "head": { "min": 1, "max": 32, "unit": "leading list entries", "source": "LLMS L1224" },
+    "definitionsKeyChars": { "min": 1, "max": 64, "unit": "characters", "source": "LLMS L1225" },
+    "definitionsValueChars": { "min": 1, "max": 512, "unit": "characters", "source": "LLMS L1225" },
+    "guardsAllow": { "min": 1, "max": 256, "unit": "entries", "source": "LLMS L1226" },
+    "guardsDeny": { "min": 1, "max": 1024, "unit": "entries", "source": "LLMS L1227" },
+    "guardsSources": { "min": 1, "max": 32, "itemMaxChars": 512, "unit": "URL prefixes", "source": "LLMS L1231" },
+    "guardsMinSources": { "min": 1, "max": 32, "unit": "distinct hosts", "source": "LLMS L1232" },
+    "toleranceBps": { "min": 0, "max": 10000, "unit": "basis points", "source": "LLMS L1233" }
+  },
+  "statusReads": {
+    "paidByMaxOrders": { "value": 100, "unit": "orders, newest first", "source": "LLMS L514" }
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "signer": "0x5598aa9146215bc13eb26f2c692ad1461fd32982",
+  "sources": [
+    "https://api.imd.fun/oracle/requests?limit=1&status=attested",
+    "https://api.imd.fun/oracle/requests/c8314f69-832b-4985-9624-542e72c51324/attestation",
+    "https://imd.fun/docs/api/#oracle-the-attestation"
+  ],
+  "supported": true
+}

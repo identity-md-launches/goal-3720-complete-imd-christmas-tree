@@ -1,0 +1,16 @@
+{
+  "name": "imd-christmas-tree-services",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Server-side services for IMD Christmas Tree V3: finalized snapshot adapter, IMD paid-request client, oracle checks, judging run and HTTP entry.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "viem": "2.58.10"
+  }
+}
